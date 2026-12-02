@@ -19,6 +19,7 @@ import {
 import { ResendClient, verifyResendWebhookSignature } from "../services/resend";
 import { getSelfHostedTrackingConfig } from "../services/tracking";
 import { createMailTransport } from "../services/transports";
+import { dispatchInboundWebhook } from "../services/outbound-webhook";
 import {
   isTrustedSnsUrl,
   parseSesSnsNotification,
@@ -47,7 +48,10 @@ async function scheduleBackground(
   }
 }
 
-export function createWebhookRoutes(resendFetchFn?: typeof fetch) {
+export function createWebhookRoutes(
+  resendFetchFn?: typeof fetch,
+  webhookFetchFn?: typeof fetch,
+) {
   const router = new Hono<{ Bindings: PostletEnv; Variables: PostletVariables }>();
 
   router.post("/resend", async (c) => {
@@ -148,6 +152,15 @@ export function createWebhookRoutes(resendFetchFn?: typeof fetch) {
 
           await scheduleBackground(c, aiTask);
         }
+      }
+
+      if (result.created && result.webhookSnapshot && c.env.INBOUND_WEBHOOK_URL?.trim()) {
+        const webhookTask = dispatchInboundWebhook(
+          c.env,
+          result.webhookSnapshot,
+          webhookFetchFn,
+        );
+        await scheduleBackground(c, webhookTask);
       }
 
       return c.json({ ok: true, ...result }, 200);

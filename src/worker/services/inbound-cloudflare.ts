@@ -14,6 +14,7 @@ import { evaluateAndRunImportantAutoReply } from "./ai-functions";
 import { ingestDirectInboundEmail, type IngestInboundResult } from "./mail";
 import { getSelfHostedTrackingConfig } from "./tracking";
 import { createMailTransport } from "./transports";
+import { dispatchInboundWebhook } from "./outbound-webhook";
 
 const MAX_INBOUND_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const textEncoder = new TextEncoder();
@@ -190,6 +191,15 @@ export async function handleCloudflareInboundEmail(
       } else {
         await aiTask;
       }
+    }
+  }
+
+  if (result.created && result.webhookSnapshot && env.INBOUND_WEBHOOK_URL?.trim()) {
+    const webhookTask = dispatchInboundWebhook(env, result.webhookSnapshot, options?.fetchFn);
+    if (ctx) {
+      ctx.waitUntil(webhookTask);
+    } else {
+      await webhookTask;
     }
   }
 

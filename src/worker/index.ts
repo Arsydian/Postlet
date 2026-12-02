@@ -16,7 +16,7 @@ import { createTrackingRoutes } from "./routes/tracking";
 import { createWebhookRoutes } from "./routes/webhooks";
 import { runScheduledDailySummaryCheck } from "./services/ai-functions";
 import { handleCloudflareInboundEmail } from "./services/inbound-cloudflare";
-import { applyDeliveryWebhookEvent } from "./services/mail";
+import { applyDeliveryWebhookEvent, pruneOldInboundMessages } from "./services/mail";
 import {
   createMailTransport,
   mapCloudflareQueueEventToDeliveryEvent,
@@ -25,6 +25,7 @@ import {
 export interface CreateAppOptions {
   accessFetchFn?: typeof fetch;
   resendFetchFn?: typeof fetch;
+  webhookFetchFn?: typeof fetch;
 }
 
 /**
@@ -61,7 +62,7 @@ export function createApp(options?: CreateAppOptions) {
   });
 
   app.route("/t", createTrackingRoutes());
-  app.route("/api/webhooks", createWebhookRoutes(options?.resendFetchFn));
+  app.route("/api/webhooks", createWebhookRoutes(options?.resendFetchFn, options?.webhookFetchFn));
   app.route("/mcp", createMcpRoutes(options));
   app.route("/api/v1", createAgentV1Routes(options));
   app.route("/api/admin", createAdminRoutes(options));
@@ -154,6 +155,12 @@ export default {
       await ensureDatabaseSchema(env.DB);
       const res = await runScheduledDailySummaryCheck(env.DB, env, transport);
       console.log(JSON.stringify({ message: "scheduled daily summary check", ...res }));
+
+      const retentionDays = Number.parseInt(env.INBOUND_RETENTION_DAYS ?? "", 10);
+      if (Number.isFinite(retentionDays) && retentionDays >= 1) {
+        const pruned = await pruneOldInboundMessages(env.DB, env.ATTACHMENTS, retentionDays);
+        console.log(JSON.stringify({ message: "scheduled inbound retention prune", ...pruned }));
+      }
     })();
     ctx.waitUntil(task);
   },

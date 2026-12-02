@@ -96,6 +96,9 @@ export function createAgentV1Routes(
 
     const threads = await listThreads(c.env.DB, {
       folder: parsedFolder?.data,
+      address: c.req.query("address"),
+      domain: c.req.query("domain"),
+      since: c.req.query("since"),
       unreadOnly: c.req.query("unread") === "true",
       priority: c.req.query("priority") as AiPriority | undefined,
       category: c.req.query("category") as AiCategory | undefined,
@@ -294,6 +297,7 @@ export function createAgentV1Routes(
         threadId: parsed.data.threadId,
         replyToMessageId: parsed.data.replyToMessageId,
         forwardMessageId: parsed.data.forwardMessageId,
+        extraHeaders: parsed.data.extraHeaders,
       },
       { actorLabel: `agent:${key.name}`, agentKeyId: key.id },
     );
@@ -384,6 +388,7 @@ export function createAgentV1Routes(
         threadId: parsed.data.threadId,
         replyToMessageId: parsed.data.replyToMessageId,
         forwardMessageId: parsed.data.forwardMessageId,
+        extraHeaders: parsed.data.extraHeaders,
       },
       { actorLabel: `agent:${key.name}`, agentKeyId: key.id },
       trackingConfig,

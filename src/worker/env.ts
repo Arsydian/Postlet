@@ -90,6 +90,14 @@ export interface PostletEnv extends Omit<Env, "AI" | "MAIL_PROVIDER"> {
   MAIL_DOMAIN?: string;
   /** Local-development only Access bypass flag; strictly ignored outside localhost or when AUD is set. */
   DEV_BYPASS_ACCESS?: string;
+  /** Optional HTTPS webhook URL pushed when a new inbound email is persisted. */
+  INBOUND_WEBHOOK_URL?: string;
+  /** Optional HMAC-SHA256 secret signing `X-Postlet-Signature` on outbound inbound-email webhooks. */
+  INBOUND_WEBHOOK_SECRET?: string;
+  /** Optional comma-separated recipient domain allowlist for `INBOUND_WEBHOOK_URL`. */
+  INBOUND_WEBHOOK_DOMAINS?: string;
+  /** Optional positive integer days to retain inbound messages before scheduled cron pruning. */
+  INBOUND_RETENTION_DAYS?: string;
 }
 
 /** Per-request Hono context variables populated by auth middleware. */

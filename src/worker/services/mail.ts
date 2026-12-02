@@ -336,12 +336,38 @@ export interface InboundWebhookData {
   attachments?: ResendWebhookAttachmentMeta[];
 }
 
+export interface IngestInboundAttachmentSummary {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export interface InboundWebhookSnapshot {
+  messageId: string;
+  threadId: string;
+  rfcMessageId: string | null;
+  from: string;
+  fromName: string;
+  to: string[];
+  recipientAddress: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+  headers: Record<string, string>;
+  receivedAt: string;
+  attachments: IngestInboundAttachmentSummary[];
+}
+
 export interface IngestInboundResult {
   created: boolean;
   ignored: boolean;
   ignoreReason?: string;
   threadId?: string;
   messageId?: string;
+  recipientAddress?: string;
+  attachments?: IngestInboundAttachmentSummary[];
+  webhookSnapshot?: InboundWebhookSnapshot;
 }
 
 export interface DirectInboundAttachmentInput {
@@ -552,11 +578,38 @@ async function persistNormalizedInboundEmail(
     await saveAttachments(messageId);
   }
 
+  const savedAttachmentMap = saveAttachments
+    ? await listAttachmentsByMessageIds(db, [messageId])
+    : new Map<string, AttachmentRecord[]>();
+  const savedAttachments = (savedAttachmentMap.get(messageId) ?? []).map((att) => ({
+    id: att.id,
+    filename: att.filename,
+    contentType: att.contentType,
+    sizeBytes: att.sizeBytes,
+  }));
+
   return {
     created: true,
     ignored: false,
     threadId,
     messageId,
+    recipientAddress: matchedRecipient,
+    attachments: savedAttachments,
+    webhookSnapshot: {
+      messageId,
+      threadId,
+      rfcMessageId: normalized.rfcMessageId,
+      from: normalized.parsedFrom.email,
+      fromName: normalized.parsedFrom.name,
+      to: normalized.toList,
+      recipientAddress: matchedRecipient,
+      subject: normalized.subject,
+      textBody: normalized.textBody,
+      htmlBody: normalized.htmlBody,
+      headers: normalized.normalizedHeaders,
+      receivedAt: normalized.messageTimestamp,
+      attachments: savedAttachments,
+    },
   };
 }
 
@@ -1633,6 +1686,7 @@ export interface ListThreadsQuery {
   folder?: FolderName;
   address?: string;
   domain?: string;
+  since?: string;
   unreadOnly?: boolean;
   priority?: AiPriority;
   category?: AiCategory;
@@ -1690,6 +1744,10 @@ export async function listThreads(
 
   if (query.unreadOnly) {
     clauses.push(`t.unread_count > 0`);
+  }
+  if (query.since && query.since.trim().length > 0) {
+    clauses.push(`t.last_message_at >= ?`);
+    bindings.push(query.since.trim());
   }
   if (query.priority) {
     clauses.push(`t.ai_priority = ?`);
@@ -1944,4 +2002,69 @@ export async function getDomainUnreadCounts(db: D1Database): Promise<Record<stri
     }
   }
   return counts;
+}
+
+/**
+ * Deletes inbound messages (and their R2 attachments + empty orphan threads) older than `retentionDays`.
+ * Designed to keep D1/R2 usage bounded on high-volume automated mailboxes when `INBOUND_RETENTION_DAYS` is set.
+ */
+export async function pruneOldInboundMessages(
+  db: D1Database,
+  r2: R2Bucket,
+  retentionDays: number,
+  now = new Date(),
+): Promise<{ deletedMessages: number; deletedAttachments: number }> {
+  if (!Number.isFinite(retentionDays) || retentionDays < 1) {
+    return { deletedMessages: 0, deletedAttachments: 0 };
+  }
+
+  const cutoffIso = new Date(now.getTime() - retentionDays * 86_400_000).toISOString();
+  const { results: expiredMessages } = await db
+    .prepare(
+      `SELECT id, thread_id FROM messages
+       WHERE direction = 'inbound' AND created_at < ?
+       ORDER BY created_at ASC
+       LIMIT 200`,
+    )
+    .bind(cutoffIso)
+    .all<{ id: string; thread_id: string }>();
+
+  const rows = expiredMessages ?? [];
+  if (rows.length === 0) {
+    return { deletedMessages: 0, deletedAttachments: 0 };
+  }
+
+  let deletedAttachments = 0;
+  const affectedThreads = new Set<string>();
+
+  for (const row of rows) {
+    affectedThreads.add(row.thread_id);
+    const { results: attRows } = await db
+      .prepare(`SELECT r2_key FROM attachments WHERE message_id = ?`)
+      .bind(row.id)
+      .all<{ r2_key: string }>();
+    for (const att of attRows ?? []) {
+      await r2.delete(att.r2_key);
+      deletedAttachments += 1;
+    }
+    await db.prepare(`DELETE FROM messages WHERE id = ?`).bind(row.id).run();
+  }
+
+  for (const threadId of affectedThreads) {
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS cnt, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread FROM messages WHERE thread_id = ?`)
+      .bind(threadId)
+      .first<{ cnt: number; unread: number | null }>();
+    const remaining = Number(countRow?.cnt ?? 0);
+    if (remaining === 0) {
+      await db.prepare(`DELETE FROM threads WHERE id = ?`).bind(threadId).run();
+    } else {
+      await db
+        .prepare(`UPDATE threads SET message_count = ?, unread_count = ?, updated_at = ? WHERE id = ?`)
+        .bind(remaining, Number(countRow?.unread ?? 0), now.toISOString(), threadId)
+        .run();
+    }
+  }
+
+  return { deletedMessages: rows.length, deletedAttachments };
 }

@@ -84,6 +84,17 @@ export const agentSendOrDraftSchema = z.object({
   threadId: z.string().trim().min(1).max(128).optional(),
   replyToMessageId: z.string().trim().min(1).max(128).optional(),
   forwardMessageId: z.string().trim().min(1).max(128).optional(),
+  extraHeaders: z
+    .record(
+      z.enum([
+        "List-Unsubscribe",
+        "List-Unsubscribe-Post",
+        "Precedence",
+        "X-Entity-Ref-ID",
+      ]),
+      z.string().max(500),
+    )
+    .optional(),
 });
 
 export const mcpListThreadsSchema = z.object({
